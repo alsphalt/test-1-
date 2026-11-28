@@ -42,6 +42,19 @@ export const POST = route(async (req: Request) => {
     throw new ApiError(403, "ACCOUNT_SUSPENDED", "This account is suspended. Contact an administrator.");
   }
 
+  // The allowlist is the source of truth for ownership: adding an email to
+  // ADMIN_EMAILS promotes the existing account on its next sign-in, so no
+  // database surgery is needed when the owner list changes.
+  const allowlisted = (process.env.ADMIN_EMAILS || "")
+    .split(/[,\s]+/)
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+  let role = user.role;
+  if (role !== "ADMIN" && allowlisted.includes(user.email.toLowerCase())) {
+    role = "ADMIN";
+    await prisma.user.update({ where: { id: user.id }, data: { role } });
+  }
+
   const sessionId = randomUUID();
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
 
@@ -62,6 +75,6 @@ export const POST = route(async (req: Request) => {
   await audit({ userId: user.id, action: "auth.login", target: user.email, ip });
 
   return json({
-    user: { id: user.id, email: user.email, name: user.name, role: user.role },
+    user: { id: user.id, email: user.email, name: user.name, role },
   });
 });
