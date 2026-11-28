@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  var state = { me: null, bots: [], sessions: [], botId: null, es: null, busy: false, installEvent: null };
+  var state = { me: null, owner: false, bots: [], sessions: [], botId: null, es: null, busy: false, installEvent: null };
   var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   var esc = window.esc || function (v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); };
 
@@ -67,7 +67,10 @@
       api('/api/bots').catch(function () { return { bots: [] }; }),
       api('/api/whatsapp/sessions').catch(function () { return { sessions: [] }; })
     ]);
-    if (results[0] && results[0].user) state.me = results[0].user;
+    if (results[0] && results[0].user) {
+      state.me = results[0].user;
+      state.owner = Boolean(results[0].user.owner) || results[0].user.role === 'ADMIN';
+    }
     state.bots = (results[1] && results[1].bots) || [];
     state.sessions = (results[2] && results[2].sessions) || [];
     var preferred = state.bots.filter(function (b) { return b.paired && b.enabled; })[0] || state.bots[0];
@@ -298,7 +301,14 @@
 
   /* ------------------------------- wiring ---------------------------------- */
   function rebind() {
-    var map = { 'pp-status': window.botStatus, 'pp-disc': window.botDisconnect, 'pp-reconn': window.botReconnect, 'pp-get': window.getPairCode };
+    var map = {
+      'pp-status': window.botStatus,
+      'pp-disc': window.botDisconnect,
+      'pp-reconn': window.botReconnect,
+      'pp-get': window.getPairCode,
+      'open-s3': window.gateSetups,
+      'bd-setups': window.gateSetups,
+    };
     Object.keys(map).forEach(function (id) {
       var el = document.getElementById(id);
       if (el) el.onclick = map[id];
@@ -388,6 +398,23 @@
     }
     return '<div class="pp-offline">' + text + '</div>';
   }
+
+  /* Darknote Setups is owner-only; the server decides who is an owner. */
+  window.gateSetups = function () {
+    if (!state.me) {
+      toast('Sign in to open Darknote Setups.');
+      var auth = document.getElementById('dn-auth');
+      if (auth) auth.classList.add('show');
+      return;
+    }
+    if (!state.owner) {
+      toast('Darknote Setups is limited to owner accounts.');
+      return;
+    }
+    try { if (window.closeBotDash) window.closeBotDash(); } catch (e) {}
+    try { window.openSetups(state.me.email); }
+    catch (e) { try { window.openDash(); } catch (err) { toast('Could not open the dashboard.'); } }
+  };
 
   function paintProvision() {
     var btn = document.getElementById('pp-connect');

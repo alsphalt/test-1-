@@ -4,6 +4,7 @@ import { publish } from "@/lib/events";
 import { assertSameOrigin, clientIp, json, readJson, route } from "@/lib/http";
 import { currentUser, requireUser } from "@/lib/session";
 import { profileUpdateSchema } from "@/lib/validate";
+import { isOwnerEmail } from "@/lib/owners";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,6 +39,7 @@ export const GET = route(async () => {
       email: user.email,
       name: user.name,
       role: user.role,
+      owner: isOwnerEmail(user.email),
       avatar: me.avatar || "",
       sessionId: user.sessionId,
       createdAt: me.createdAt,
