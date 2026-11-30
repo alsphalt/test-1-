@@ -46,10 +46,16 @@
     } catch (e) { /* storage may be disabled */ }
   }
 
-  function enterApp(user) {
-    seedLocal(user);
-    state.me = user;
-    try { window.enter(user.email); } catch (e) {
+   function page() { return window.DNX_PAGE || null; }
+
+   function enterApp(user) {
+     seedLocal(user);
+     state.me = user;
+     try {
+       var P = page();
+       if (P && typeof P.enter === 'function') P.enter(user.email);
+       else window.enter(user.email);
+     } catch (e) {
       var auth = document.getElementById('dn-auth');
       var main = document.getElementById('dn-main');
       if (auth) auth.classList.remove('show');
@@ -76,10 +82,9 @@
     var preferred = state.bots.filter(function (b) { return b.paired && b.enabled; })[0] || state.bots[0];
     state.botId = preferred ? preferred.id : null;
 
-    paintState();
-    try { window.drawPairState(); } catch (e) {}
-    try { window.drawRows(); } catch (e) {}
-    paintProvision();
+     syncPage();
+     paintState();
+     paintProvision();
     syncInstallCard();
     maybeProvision();
     var rows = document.getElementById('pp-rows');
@@ -90,10 +95,11 @@
   }
   /** The page's own badge renderer lives in a closure, so paint it directly. */
   function paintState() {
-    var el = document.getElementById('pp-state');
-    if (!el) return;
-    var n = connectedSessions().length;
-    var max = window.MAX_PAIRS || 200;
+     var el = document.getElementById('pp-state');
+     if (!el) return;
+     var n = connectedSessions().length;
+     var P = page();
+     var max = (P && typeof P.maxPairs === 'function' && P.maxPairs()) || 200;
     if (agentOnline()) {
       el.textContent = 'ONLINE \u00b7 ' + n + ' / ' + max + ' NUMBERS';
       el.className = 'pp-state on';
@@ -118,9 +124,31 @@
     var seen = bot.lastSeenAt ? Date.now() - Date.parse(bot.lastSeenAt) : Infinity;
     return Boolean(bot.enabled) && seen < 45000 && bot.status !== 'PAUSED' && bot.status !== 'OFFLINE';
   }
-  function connectedSessions() {
-    return state.sessions.filter(function (s) { return s.status === 'CONNECTED'; });
-  }
+   function connectedSessions() {
+     return state.sessions.filter(function (s) { return s.status === 'CONNECTED'; });
+   }
+
+   /* Hand the live server state to the page's own closure (see DNX_PAGE.setServer).
+      Without this the page keeps using its localStorage mock: a signed-in owner is
+      judged by the demo owner list instead of the account they actually used. */
+   function syncPage() {
+     var P = page();
+     if (!P || typeof P.setServer !== 'function') return;
+     var pairs = connectedSessions().map(function (s) {
+       return {
+         num: String(s.meNumber || s.phone || ''),
+         at: Date.parse(s.connectedAt || s.createdAt) || Date.now(),
+         status: 'connected'
+       };
+     });
+     P.setServer({
+       owner: state.owner,
+       email: state.me ? state.me.email : null,
+       linked: agentOnline(),
+       pairs: pairs
+     });
+     if (state.me && state.me.email && typeof P.setCurrent === 'function') P.setCurrent(state.me.email);
+   }
 
   /* --------------------------- override page logic ------------------------- */
   window.botLinked = function () { return agentOnline(); };
@@ -300,20 +328,20 @@
   }, true);
 
   /* ------------------------------- wiring ---------------------------------- */
-  function rebind() {
-    var map = {
-      'pp-status': window.botStatus,
-      'pp-disc': window.botDisconnect,
-      'pp-reconn': window.botReconnect,
-      'pp-get': window.getPairCode,
-      'open-s3': window.gateSetups,
-      'bd-setups': window.gateSetups,
-    };
-    Object.keys(map).forEach(function (id) {
-      var el = document.getElementById(id);
-      if (el) el.onclick = map[id];
-    });
-  }
+   function rebind() {
+     var map = {
+       'pp-status': window.botStatus,
+       'pp-disc': window.botDisconnect,
+       'pp-reconn': window.botReconnect,
+       'pp-get': window.getPairCode,
+       'open-s3': window.gateSetups,
+       'bd-setups': window.gateSetups,
+     };
+     Object.keys(map).forEach(function (id) {
+       var el = document.getElementById(id);
+       if (el && typeof map[id] === 'function') el.onclick = map[id];
+     });
+   }
 
   var observer = new MutationObserver(function () { rebind(); });
   observer.observe(document.body, { childList: true, subtree: true });
@@ -399,22 +427,43 @@
     return '<div class="pp-offline">' + text + '</div>';
   }
 
-  /* Darknote Setups is owner-only; the server decides who is an owner. */
-  window.gateSetups = function () {
-    if (!state.me) {
-      toast('Sign in to open Darknote Setups.');
-      var auth = document.getElementById('dn-auth');
-      if (auth) auth.classList.add('show');
-      return;
-    }
-    if (!state.owner) {
-      toast('Darknote Setups is limited to owner accounts.');
-      return;
-    }
-    try { if (window.closeBotDash) window.closeBotDash(); } catch (e) {}
-    try { window.openSetups(state.me.email); }
-    catch (e) { try { window.openDash(); } catch (err) { toast('Could not open the dashboard.'); } }
-  };
+   /* Toast lives inside the page closure; go through it so the message renders. */
+   function safeToast(message) {
+     var P = page();
+     if (P && typeof P.toast === 'function') { P.toast(message); return; }
+     var box = document.getElementById('gh-toast');
+     if (!box) return;
+     box.textContent = '✓ ' + message;
+     box.classList.add('show');
+     clearTimeout(safeToast.t);
+     safeToast.t = setTimeout(function () { box.classList.remove('show'); }, 2800);
+   }
+
+   /* Darknote Setups is owner-only and the server decides who an owner is.
+      The page owns the dashboard, so push the live state in first and let its
+      own gate open it — it now trusts the account this session belongs to. */
+   window.gateSetups = function () {
+     syncPage();
+     var P = page();
+     if (P && typeof P.gateSetups === 'function') {
+       try {
+         if (state.me && typeof P.setCurrent === 'function') P.setCurrent(state.me.email);
+         P.gateSetups();
+         return;
+       } catch (e) {
+         safeToast('Could not open Darknote Setups: ' + (e && e.message ? e.message : 'unexpected error'));
+         return;
+       }
+     }
+     if (!state.me) {
+       safeToast('Sign in to open Darknote Setups.');
+       var auth = document.getElementById('dn-auth');
+       if (auth) auth.classList.add('show');
+       return;
+     }
+     if (!state.owner) { safeToast('Darknote Setups is limited to the owner accounts.'); return; }
+     safeToast('This page build cannot open the dashboard. Reload to pick up the latest version.');
+   };
 
   function paintProvision() {
     var btn = document.getElementById('pp-connect');
@@ -552,9 +601,10 @@
       enterApp(me.user);
       await refresh();
       startStream();
-    } else {
-      var auth = document.getElementById('dn-auth');
-      var main = document.getElementById('dn-main');
+     } else {
+       syncPage();
+       var auth = document.getElementById('dn-auth');
+       var main = document.getElementById('dn-main');
       if (main) main.classList.remove('show');
       if (auth) auth.classList.add('show');
       var demo = document.getElementById('demo-go');

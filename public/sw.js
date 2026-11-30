@@ -6,7 +6,7 @@
  *  - hashed Next.js assets are stale-while-revalidate (safe: content-addressed)
  *  - offline falls back to the last shell, then to /offline.html
  */
-const VERSION = "dnx-v1";
+const VERSION = "dnx-v2";
 const SHELL = `${VERSION}-shell`;
 const RUNTIME = `${VERSION}-runtime`;
 
@@ -71,6 +71,21 @@ async function staleWhileRevalidate(request) {
   return cached || (await network) || Response.error();
 }
 
+async function networkFirst(request) {
+  const cache = await caches.open(SHELL);
+  try {
+    const response = await fetch(request);
+    if (response && response.status === 200 && response.type === "basic") {
+      cache.put(request, response.clone()).catch(() => undefined);
+    }
+    return response;
+  } catch {
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    return Response.error();
+  }
+}
+
 async function navigation(request) {
   const cache = await caches.open(SHELL);
   try {
@@ -106,6 +121,13 @@ self.addEventListener("fetch", (event) => {
 
   if (request.mode === "navigate") {
     event.respondWith(navigation(request));
+    return;
+  }
+
+  // The page shell and its bridge must never be served stale: a cached copy
+  // would run old ownership logic against a newer backend.
+  if (url.pathname === "/" || url.pathname === "/darknote.html" || url.pathname === "/panel-bridge.js") {
+    event.respondWith(networkFirst(request));
     return;
   }
 
